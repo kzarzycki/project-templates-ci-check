@@ -1,0 +1,17 @@
+# Records the answers used to generate this project.
+# Do not edit by hand — `copier update` rewrites it. Edit the template instead.
+_commit: v0.32.0-dev.1-6-ge4288f4
+_src_path: .
+author: Your Name
+default_branch: main
+description: A new software/python project.
+email: you@example.com
+github_repository: ''
+include_agent_layer: false
+include_ci: true
+include_example: true
+include_mise: true
+license: none
+project_name: wfcheck
+project_type: software/python
+python_version: '3.14'
