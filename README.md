@@ -13,3 +13,5 @@ mise run check                # lint + unit tests, as CI runs them
 ## License
 
 Unlicensed — all rights reserved.
+
+A change, to run the pull request workflows.
