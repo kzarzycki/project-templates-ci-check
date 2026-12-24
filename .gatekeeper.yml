@@ -1,0 +1,139 @@
+# The gatekeeper's policy, pure YAML: the gatekeeper skill's policy.md has every key. `mise run loop:approvals` and
+# `loop:land` read it from origin/<base>, never the working tree, so a PR can't loosen the gate it is judged by;
+# `lint:loop-config` checks it on commit, refusing a key or a value it doesn't know. .agents/loop.md says in words what
+# these settings do, and .agents/loop.yml holds the loop's operational config. Quote a value that starts with `*` or
+# reads as another type (`no`, `on`, `1.10`).
+
+spec:
+  # specs approved by policy, with no owner record; any other waits for the owner
+  auto:
+    - bug
+    - follow-up
+    - sub-issue
+    # a spec labelled spec:paths whose PR stays inside these globs: docs and tests only. The matcher's `*` also crosses
+    # `/`, so a file-name glob such as `test_*.py` would approve production code under `test_service/`: tests are
+    # named by directory.
+    - paths:
+        - docs/**
+        - "*.md"
+        - tests/**
+        - test/**
+        - "*/tests/**"
+        - "*/test/**"
+        - "*.test.[jt]s"
+        - "*.test.[jt]sx"
+        - "*.spec.[jt]s"
+        - "*.spec.[jt]sx"
+
+branches:
+  # a team's long-lived project branch: people merge their own PRs, and the loop does not hold them
+  "project/*":
+    land: {require_trail: false}
+    spec: {required: false}
+
+checks:
+  # the merge check `local-ci` runs on a clean checkout of the head
+  full: mise run check:all
+  # the narrowed check: the whole-repo lints, then the tests the change affects against GATE_BASE. CI runs it in
+  # place of the check: parts on a pull request and a push, and the nightly runs the full parts. Remove it to return
+  # every gate to the full check.
+  changed: mise run test:affected
+
+issue_lint:
+  # how the gatekeeper holds an issue and its spec to the Issue & Spec Standard: off lints nothing, warn reports each
+  # finding and blocks nothing, enforce refuses to approve or build a spec with an error. Existing repos adopting enforce
+  # can add `since: "YYYY-MM-DD"` (quoted so YAML keeps it a string) to grandfather older issues.
+  mode: enforce
+
+# verifier:
+#   cross_family: required   # hard team gate only; personal best-effort cross-family verification goes in ~/.agents/loop.yml,
+#   see https://github.com/kzarzycki/agent-skills/blob/main/docs/guides/cross-family.md
+
+risk:
+  # the levels, lowest first (policy.md, risk.levels): each row's `when` raises a change to it, and `spec` and `merge` say
+  # what it asks. A person approves a high-risk spec, then the PR merges on its gates; critical asks a person's go on the
+  # head. The verifier's rating raises a change to `high` too. The pack pins (apm.yml, apm.lock.yaml) are in no row's
+  # paths, so a pin change outside a lane is an ordinary change. A `risk:critical` label (Renovate's core and
+  # security-sensitive tiers, renovate.json) rates a PR critical as well, but only on a pack that holds agent-skills#4674
+  # (the gatekeeper then reads the label); an older pack checks the paths alone.
+  levels:
+    - name: low
+    - name: high
+      label: risk:high
+      when:
+        verifier: true
+        paths:   # the project's own risk paths, which a person approves the spec for: add them here
+          - CODEOWNERS
+      spec: approval
+      merge: gates
+    - name: critical
+      label: risk:critical
+      when:
+        paths:
+          - .github/**
+          - .gatekeeper.yml
+          - .agents/loop.*
+      merge: approval
+
+bot_lanes:
+  # Bot lanes: a bot's PRs land under the paths and verifier mode set here, on your token (see .agents/loop.md § Approvals).
+  pack-bump:   # the pack's own bump PRs, which `apm.lock.yaml` pins to a release tag; the verifier reviews each
+    branch: claude/ready-pack-bump-
+    verifier: required
+    paths:
+      - apm.yml
+      - apm.lock.yaml
+      - .agents/skills/**
+      - .claude/**
+  renovate:    # deps:renovate's routine group; third-party code, so its PRs keep the cross-family verifier
+    branch: renovate/
+    verifier: required
+    waive: [issue, evidence]
+    paths:
+      - uv.lock
+      - package-lock.json
+      - pyproject.toml
+      - package.json
+      - mise.toml
+      - .pre-commit-config.yaml
+      - .github/workflows/*.yml
+
+land:
+  # No queue on the default branch: `land` merges each landable PR itself, on the verifier's record of its head.
+  # Batch keys, at their defaults: batch_wait_seconds (0), merge_commit_heads (none). See the gatekeeper's
+  # policy.md for each.
+
+select:
+  # Checks whose pass is never reused, because they read what no record key covers (a live service,
+  # a credential that rotates, the host itself): each a `checks.steps` step's `name` or `command`, or the
+  # `checks.full` command. This project's merge check is `mise run check:all`, which reads only the tree.
+  unkeyed: []
+
+# The tracker's labels and board, which `mise run setup:github` (the labels), the issue forms and the loop's board
+# moves read.
+tracker:
+  # where a change lands, each an `area:` label and what it covers; every issue carries at least one. Edit the list to
+  # the project's parts.
+  components:
+    area:src: the package under `src/`
+    area:tests: the tests under `tests/`
+    area:tooling: mise tasks, git hooks, CI workflows and agent configuration
+    area:docs: the README and the docs under `docs/`
+  # categories beyond the loop's four kinds (kind:bug, kind:enhancement, kind:chore, kind:documentation):
+  # categories:
+  #   kind:ops: runbooks and alerts.
+  # labels this project adds beyond the pack's, each in full:
+  # labels:
+  #   customer-reported: filed from a support ticket.
+  # labels to rename in place, the old name then the new:
+  # renames:
+  #   frontend: area:web
+  # the board column each loop column shows in: rename the right side to the board's own column
+  board:
+    Intent: Intent
+    Needs owner: Needs owner
+    Ready: Ready
+    Build: Build
+    Verify: Verify
+    Sign-off: Sign-off
+    Done: Done

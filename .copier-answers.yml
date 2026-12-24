@@ -1,0 +1,22 @@
+# Records the answers used to generate this project.
+# Do not edit by hand — `copier update` rewrites it. Edit the template instead.
+_commit: v0.34.0-dev.1-8-g0140ca1
+_src_path: gh:kzarzycki/project-templates
+author: Your Name
+default_branch: main
+description: A new software/python project.
+email: you@example.com
+github_repository: kzarzycki/project-templates-ci-check
+include_agent_layer: true
+include_ci: true
+include_engineering_workflow: true
+include_example: true
+include_fnox: true
+include_mise: true
+license: none
+loop: true
+merge_queue: false
+own_skills: []
+project_name: ci-check
+project_type: software/python
+python_version: '3.14'
