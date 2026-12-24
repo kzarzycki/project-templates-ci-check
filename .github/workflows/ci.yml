@@ -1,0 +1,26 @@
+name: CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+# Each job names its own permissions (ghalint's job_permissions policy).
+permissions: {}
+
+# A PR's newer push cancels its older run. Every push to the default branch keeps
+# its own run, so a red default branch can be pinned to the merge that caused it.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The template's merge checks (the plan, one job per check: part, lint and the aggregate check) live in
+  # loop-checks.yml, which `copier update` keeps current; this file is the repo's own and later updates leave it alone.
+  # GitHub names each called job's check `<this job> / <job>`, so a ruleset requires them as `loop / check` and `loop / lint`.
+  # Add the repo's own jobs beside this one.
+  loop:
+    uses: ./.github/workflows/loop-checks.yml
+    permissions:
+      contents: read
+      actions: read # the plan finds the merge queue's run of a push's commit; the check names the failed parts
