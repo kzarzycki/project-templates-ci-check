@@ -1,0 +1,274 @@
+[tools]
+python = "3.14"
+uv = "0.11.29"
+pre-commit = "4.6.0"
+"pipx:copier" = "9.17.0"  # deps:renovate applies template updates with it
+gitleaks = "8.30.1"
+ghalint = "1.6.0"  # job timeouts and other workflow policies; gitleaks runs check:secrets. The other linters' versions are in .pre-commit-config.yaml
+
+"github:microsoft/apm" = "0.33.0"
+fnox = "1.30.0"
+
+
+# A pack ships its own tasks as mise-tasks.toml (mise's task-file format) in a skill folder; no template copy.
+[task_config]
+includes = [".agents/skills/*/mise-tasks.toml"]
+
+[tasks."agent:sync"]
+alias = "agent-sync"
+description = "Converge project-owned coding agent configuration."
+usage = '''
+flag "--refresh" help="Resolve available dependency releases before convergence"
+flag "--frozen" help="Verify the committed lock and generated coding agent state"
+'''
+env = { APM_PINNED = "0.33.0" }
+run = "scripts/agent-sync"
+
+[tasks."lint:pack-lock"]
+description = "Fails while apm.yml pins a pack release that apm.lock.yaml, and so the vendored skills, doesn't hold: run mise run agent:sync."
+# A lint: task, so check:lint runs it: CI's always-on lint job, the local-ci gate and test:affected.
+# -I: a project's own scripts/json.py or re.py must not shadow the standard library.
+run = "python3 -I scripts/pack_lock.py"
+
+[tasks."agent:intake"]
+description = "Turns each local edit of a deployed skill file into a patch against the pack's copy, to port into the pack or drop."
+usage = """
+flag "--refresh" help="Take the newer compatible pack first; a patch the release already carries resolves itself"
+flag "--check" help="Exit 1 while a drifted file has no intake or a patch is unresolved; else remove each dropped edit to a file the pack no longer ships (agent:sync runs this)"
+"""
+env = { APM_PINNED = "0.33.0" }
+run = """
+command -v apm >/dev/null || { echo "error: apm 0.33.0 is required; run 'mise install'" >&2; exit 127; }
+command -v python3 >/dev/null || { echo "error: python3 is required; run 'mise install'" >&2; exit 127; }
+python3 -I scripts/agent_intake.py
+"""
+
+# Launcher tasks are coding-agent-specific. Add one only when the coding agent
+# has a stable CLI.
+[tasks."agent:claude"]
+alias = "agent-claude"
+description = "Launch Claude Code with this repository's machine bindings."
+run = """
+command -v fnox >/dev/null || { echo "error: fnox 1.30.0 is required; run 'mise install'" >&2; exit 127; }
+command -v claude >/dev/null || { echo "error: claude is required; install Claude Code and add 'claude' to PATH" >&2; exit 127; }
+fnox exec --non-interactive --if-missing error -- claude
+"""
+
+[tasks."claude-cloud:setup"]
+description = "Incubating, not proven yet: creates or updates your own claude-cloud environment from .claude/claude-cloud-environment.json and pins this checkout to it."
+run = """
+command -v python3 >/dev/null || { echo "error: python3 is required; run 'mise install'" >&2; exit 127; }
+command -v claude >/dev/null || { echo "error: claude is required; install Claude Code and add 'claude' to PATH" >&2; exit 127; }
+script=.agents/skills/cloud-run/scripts/claude_cloud.py
+test -f "$script" || script=.agents/skills/omnigent-agents/scripts/claude_cloud.py
+test -f "$script" || script=.agents/skills/orchestrating-agents/scripts/claude_cloud.py
+test -f "$script" || { echo "error: $script is missing; run 'mise run agent:sync' with a pack that ships it" >&2; exit 1; }
+python3 "$script" setup
+"""
+
+[tasks."agent:codex"]
+alias = "agent-codex"
+description = "Launch Codex with this repository's machine bindings."
+run = """
+command -v fnox >/dev/null || { echo "error: fnox 1.30.0 is required; run 'mise install'" >&2; exit 127; }
+command -v codex >/dev/null || { echo "error: codex is required; install Codex and add 'codex' to PATH" >&2; exit 127; }
+fnox exec --non-interactive --if-missing error -- codex
+"""
+
+# The merge checks: every check: task but check:all is a part, and CI runs each as its own
+# job named after it (mise run ci:parts). Add a part here and CI runs it; give it a path
+# filter in .github/check-paths.yml.
+[tasks.check]
+description = "Runs check:lint and check:unit: the fast set to run before every push."
+depends = ["check:lint", "check:unit"]
+
+[tasks."check:all"]
+description = "Runs every check: part: the list CI runs."
+depends = ["check:*"]
+
+[tasks."check:lint"]
+alias = ["lint", "fmt"]
+description = "Runs the pre-commit hooks on the whole repo, or on the files changed since LINT_BASE's merge base, then every lint: task."
+# A linter on files is a hook in .pre-commit-config.yaml. A lint: task is a check that has no file list; a project may add
+# its own. LINT_BASE is CI's lint job's; a base git can't resolve (a new branch's all-zeros SHA, a shallow clone) lints the
+# whole repo. The outer mise run already provided the tools.
+run = '''
+status=0
+if [ -n "${LINT_BASE:-}" ] && base="$(git merge-base "$LINT_BASE" HEAD 2>/dev/null)"; then
+  pre-commit run --from-ref "$base" --to-ref HEAD || status=1
+else
+  pre-commit run --all-files || status=1
+fi
+mise run --skip-tools --jobs 1 --continue-on-error 'lint:*' || status=1
+exit "$status"
+'''
+
+[tasks."check:secrets"]
+description = "Scans every commit on the branch since its base with gitleaks (the pre-commit hook reads the files as they are, not the history)."
+run = '''
+# The branch's base: origin/$BASE_REF (default main); a caller skips the diff while it doesn't exist.
+# CI passes a 40-hex commit instead: on a push the commit before it, in a merge queue the queue's base.
+ref="${BASE_REF:-main}"
+# Length via wc: a brace followed by a hash opens a template comment.
+if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
+if git rev-parse -q --verify "$base^{commit}" >/dev/null; then range="$base..HEAD"; else range=HEAD; fi
+gitleaks git --log-opts="$range" --redact --no-banner
+'''
+
+[tasks."lint:commit-msg"]
+description = "Fails on a commit of the branch (since its base) whose message isn't a Conventional Commit; the commit-msg hook checks each new one."
+run = '''
+# The branch's base: origin/$BASE_REF (default main); a caller skips the diff while it doesn't exist.
+# CI passes a 40-hex commit instead: on a push the commit before it, in a merge queue the queue's base.
+ref="${BASE_REF:-main}"
+# Length via wc: a brace followed by a hash opens a template comment.
+if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
+# No base yet (before the first push): the last commit.
+if git rev-parse -q --verify "$base^{commit}" >/dev/null; then shas="$(git rev-list --no-merges "$base..HEAD")"; else shas="$(git rev-list --no-merges -1 HEAD)"; fi
+message="$(mktemp)"
+fail=0
+for sha in $shas; do
+  git log -1 --format=%B "$sha" >"$message"
+  # --all-files only keeps pre-commit from stashing the working tree: this stage reads the message alone
+  pre-commit run --all-files --hook-stage commit-msg --commit-msg-filename "$message" conventional-pre-commit >/dev/null || { echo "lint:commit-msg: $(git log -1 --format='%h %s' "$sha") is not a Conventional Commit (type: summary)" >&2; fail=1; }
+done
+rm -f "$message"
+exit "$fail"
+'''
+
+[tasks."ci:queued"]
+description = "Prints the URL of a passing merge_group run of this workflow on this commit and exits 0, else exits 1: a merge queue lands the commit it tested, so the push to the default branch need not test it again."
+# The one lookup behind ci:parts and the narrowed push run (loop-ci.yml); both run this task.
+run = '''
+# Sets queued to the URL of a passing merge_group run of this workflow on this commit, else to "". Fails open: any answer
+# but a found run, a failed lookup included, leaves it empty, since a wrong skip leaves the default branch untested.
+workflow="${GITHUB_WORKFLOW_REF%%@*}"; workflow="${workflow##*/}"
+queued="$(gh api "repos/${GITHUB_REPOSITORY:-}/actions/workflows/$workflow/runs?event=merge_group&status=success&head_sha=${GITHUB_SHA:-}" --jq '.workflow_runs[0].html_url // empty' 2>/dev/null)" || queued=""
+case "$queued" in *[[:space:]]*) queued="" ;; https://*) ;; *) queued="" ;; esac
+[ -n "$queued" ] || exit 1
+echo "$queued"
+'''
+
+
+[tasks."ci:parts"]
+description = "Prints the check: parts this change needs, for CI's matrix."
+run = "python3 -I scripts/ci_parts.py"
+
+[tasks."ci:check"]
+description = "CI's aggregate check: fails unless the plan and every part passed, naming each failed part and the command that reruns it."
+# PLAN and PARTS are the plan and matrix jobs' results, PLANNED the plan's parts: none skips the
+# matrix.
+# Locally `mise run check` is only the fast set, so a failed part names its own command.
+run = '''
+if [ "${PLAN:-}" = success ] && [ "${PARTS:-}" = success ]; then echo "every check: part passed"; exit 0; fi
+if [ "${PLAN:-}" = success ] && [ "${PARTS:-}" = skipped ] && [ "${PLANNED:-}" = "[]" ]; then
+  echo "the plan listed no check: part"
+  exit 0
+fi
+echo "::error::plan: ${PLAN:-unknown}, parts: ${PARTS:-unknown}"
+failed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name')" || failed=""
+# A called job is named `<caller job> / <job>` (`loop / check:unit`): each word is matched on its own.
+for part in $failed; do
+  case "$part" in check:*|test:affected) echo "::error::$part failed; rerun it with: mise run $part" ;; esac
+done
+exit 1
+'''
+[tasks."deps:renovate"]
+description = "Runs Renovate (renovate.json) on this repo with your gh login: opens or updates its dependency PRs. `-- --branch <name>` instead dry-runs that branch with this checkout's renovate.json and opens nothing. Needs gh logged in with the repo and workflow scopes."
+# Self-hosted with the developer's own token, so it needs no org admin: the PRs are theirs, and a PR
+# a user token opens starts CI. The admin settings are this process's environment. Pass Renovate's
+# own flags after --, such as --dry-run=full.
+run = """
+command -v gh >/dev/null || { echo "error: gh is required; install the GitHub CLI and run 'gh auth login'" >&2; exit 127; }
+token="$(gh auth token 2>/dev/null)" || { echo "deps:renovate: gh is not logged in; run 'gh auth login'" >&2; exit 1; }
+# An OAuth or classic token names its scopes in this header; a token without the header is let through.
+scopes="$(gh api -i user 2>/dev/null | tr -d '\\r' | sed -n 's/^[Xx]-[Oo][Aa]uth-[Ss]copes: //p')"
+if [ -n "$scopes" ]; then
+  for scope in repo workflow; do
+    case ", $scopes," in *", $scope,"*) ;; *) echo "deps:renovate: the gh token lacks the $scope scope; run 'gh auth refresh -s repo,workflow'" >&2; exit 1 ;; esac
+  done
+fi
+base="${XDG_CACHE_HOME:-$HOME/.cache}/renovate"
+export RENOVATE_TOKEN="$token" RENOVATE_PLATFORM=github RENOVATE_ONBOARDING=false RENOVATE_REQUIRE_CONFIG=required \\
+  RENOVATE_REPOSITORIES="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \\
+  RENOVATE_ALLOW_SCRIPTS=true RENOVATE_ALLOWED_COMMANDS='["^sh -c .files=[$][(]grep -rIl .* exit 1; [}].$","^mise run agent:sync -- --refresh$"]' \\
+  RENOVATE_BINARY_SOURCE=global RENOVATE_BASE_DIR="$base" \\
+  RENOVATE_GIT_AUTHOR="$(git config user.name) <$(git config user.email)>" \\
+  MISE_TRUSTED_CONFIG_PATHS="$base${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
+# mise appends the task's arguments to the script's last line, so that line calls a function.
+run_renovate() {
+  # Proof for a branch's renovate.json before it lands: Renovate reads this checkout's file as its
+  # config and dry-runs only that branch. Renovate only warns on a config error, so the validator
+  # runs first and its failure is the task's.
+  if [ "${1:-}" = --branch ]; then
+    [ -n "${2:-}" ] || { echo "deps:renovate: --branch needs a branch name" >&2; exit 2; }
+    mise exec node@24.21.0 -- npx --yes --package renovate@44.145.1 -- renovate-config-validator renovate.json || exit
+    export RENOVATE_CONFIG_FILE="$PWD/renovate.json" RENOVATE_BASE_BRANCH_PATTERNS="[\\"$2\\"]" \\
+      RENOVATE_REQUIRE_CONFIG=ignored RENOVATE_DRY_RUN=full
+    shift 2
+  fi
+  exec mise exec node@24.21.0 -- npx --yes renovate@44.145.1 "$@"
+}
+run_renovate "$@"
+"""
+
+[tasks."deps:renovate-weekly"]
+description = "The weekly workflow's step: runs deps:renovate with the RENOVATE_TOKEN secret, or says it is unset and ends green."
+# A PR opened with the workflow's own github.token starts no CI, so the workflow passes a token or
+# App secret instead. Without it nothing is opened and nothing fails.
+run = """
+if [ -z "${RENOVATE_TOKEN:-}" ]; then
+  echo "::notice title=Renovate skipped::The RENOVATE_TOKEN secret is not set, so no dependency PRs are opened. Add a token with contents and pull-requests write as a repo or org secret named RENOVATE_TOKEN; see https://github.com/kzarzycki/project-templates#weekly-run-in-github-actions-agent-layer"
+  exit 0
+fi
+export GH_TOKEN="$RENOVATE_TOKEN"
+git config --global user.name renovate
+git config --global user.email renovate@users.noreply.github.com
+mise run deps:renovate
+"""
+
+
+
+[tasks."test:fast"]
+alias = "test"
+description = "Runs the fast tier (the pyproject default selection)."
+run = "uv run pytest"
+
+[tasks."test:unit"]
+description = "Runs every test but the Docker, live and cloud tiers: the fast tier plus slow."
+# ponytail: the template has one tier, so this is test:fast's selection; add `-m` here once a tier is marked.
+run = "uv run pytest"
+
+[tasks."test:changed:before"]
+description = "Runs before test:changed; empty here. A project redefines it in its own mise.local.toml (or conf.d file) with `depends`, e.g. a build task, so that file stays its own."
+run = "true"
+
+[tasks."test:changed"]
+description = "Runs only the tests the change affects (pytest-testmon), from the default branch's recorded data; without data it runs them all. TESTMON_PYTEST_OPTS under [env] adds pytest options, e.g. -n auto --dist loadgroup."
+depends = ["test:changed:before"]
+run = "uv run python scripts/testmon_data.py run" # restores the data (exits non-zero only in CI, when GitHub refuses the download), runs pytest with the mode flag, retries a failed database read and stamps a whole-tier pass
+
+[tasks."testmon:key"]
+description = "Writes the dependency key of the testmon data to $GITHUB_OUTPUT, for the CI job that records the data (its artifact name)."
+run = 'echo "key=$(uv run python scripts/testmon_data.py key)" >> "$GITHUB_OUTPUT"'
+
+[tasks."testmon:record"]
+description = "Runs the whole fast tier with testmon and keeps .testmondata, for the CI job that records the data."
+run = 'PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} $(uv run python scripts/testmon_data.py ignore)" mise run --skip-tools test:fast -- --testmon-noselect' # the workspace members' option, as the restore check expects
+
+[tasks."check:unit"]
+description = "Runs test:unit in a host gate slot (gate-slot) with coverage, then fails on any changed line not covered (diff-cover; a file whose code is unchanged is left out)."
+run = '''
+scripts/gate-slot mise run --skip-tools test:unit -- --cov --cov-report=xml
+# The branch's base: origin/$BASE_REF (default main); a caller skips the diff while it doesn't exist.
+# CI passes a 40-hex commit instead: on a push the commit before it, in a merge queue the queue's base.
+ref="${BASE_REF:-main}"
+# Length via wc: a brace followed by a hash opens a template comment.
+if [ "$(( $(printf %s "$ref" | wc -c) ))" -eq 40 ] && [ -z "$(printf %s "$ref" | tr -d 0-9a-f)" ]; then base="$ref"; else base="origin/$ref"; fi
+if git rev-parse -q --verify "$base^{commit}" >/dev/null; then uv run python scripts/diff_coverage.py "$base"; fi
+'''
+
+[tasks."setup:dev"]
+alias = "bootstrap"
+description = "Installs the dependencies and the git hooks on a fresh checkout."
+run = "uv sync && pre-commit install --allow-missing-config --install-hooks -t pre-commit -t commit-msg -t pre-push -t post-checkout"
