@@ -1,13 +1,13 @@
 [tools]
-python = "3.14"
-uv = "0.11.29"
-pre-commit = "4.6.0"
-"pipx:copier" = "9.17.0"  # deps:renovate applies template updates with it
+python = "3.15.3"
+uv = "0.14.0"
+pre-commit = "4.7.0"
+"pipx:copier" = "9.19.3"  # deps:renovate applies template updates with it
 gitleaks = "8.30.1"
 ghalint = "1.6.0"  # job timeouts and other workflow policies; gitleaks runs check:secrets. The other linters' versions are in .pre-commit-config.yaml
 
 "github:microsoft/apm" = "0.33.0"
-fnox = "1.30.0"
+fnox = "1.58.0"
 
 
 # A pack ships its own tasks as mise-tasks.toml (mise's task-file format) in a skill folder; no template copy.
